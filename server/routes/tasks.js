@@ -12,7 +12,9 @@ const {
   updateTaskStatus,
   updateTask,
   deleteTask,
-  getTaskStats
+  getTaskStats,
+  getTaskUsers,
+  updateTaskAssignee
 } = require('../controllers/taskController');
 
 const router = express.Router();
@@ -23,12 +25,15 @@ router.use(auth);
 // Task routes
 router.get('/', getAllTasks);
 router.get('/stats', getTaskStats);
+router.get('/users', getTaskUsers);
 router.get('/:id', getTaskById);
 router.post('/', validateCreateTask, handleValidationErrors, createTask);
 router.patch('/:id/status', validateTaskStatus, handleValidationErrors, updateTaskStatus);
+// Project update can be part of admin updateTask (PUT), leaving as-is
 
 // Admin only routes
 router.put('/:id', adminAuth, updateTask);
+router.patch('/:id/assignee', adminAuth, updateTaskAssignee);
 router.delete('/:id', adminAuth, deleteTask);
 
 module.exports = router;

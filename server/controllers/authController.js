@@ -14,14 +14,12 @@ const register = async (req, res) => {
 
     // Validate input
     if (!username || !email || !password) {
-      console.log('Validation failed: missing required fields');
       return res.status(400).json({ 
         success: false, 
         message: 'Username, email, and password are required' 
       });
     }
 
-    console.log('Checking for existing user...');
     // Check if user already exists
     const existingUser = await User.findOne({ 
       $or: [{ username }, { email }] 
@@ -35,12 +33,11 @@ const register = async (req, res) => {
       });
     }
 
-    console.log('Hashing password...');
     // Hash password
     const saltRounds = 10;
     const hashedPassword = await bcrypt.hash(password, saltRounds);
 
-    console.log('Creating new user...');
+
     // Create new user
     const newUser = new User({
       username,
@@ -300,3 +297,5 @@ module.exports = {
   updateProfile,
   seedUsers
 };
+
+

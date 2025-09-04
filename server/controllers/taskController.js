@@ -1,4 +1,5 @@
 const Task = require('../models/Task');
+const User = require('../models/User');
 
 // Get all tasks (admin sees all, users see only their own)
 const getAllTasks = async (req, res) => {
@@ -8,7 +9,11 @@ const getAllTasks = async (req, res) => {
 
     // Filter by user role
     if (req.user.role !== 'admin') {
-      query.createdBy = req.user._id;
+      // Users should see tasks they created OR tasks assigned to them
+      query.$or = [
+        { createdBy: req.user._id },
+        { assignedTo: req.user._id }
+      ];
     }
 
     // Add status filter if provided
@@ -16,12 +21,27 @@ const getAllTasks = async (req, res) => {
       query.status = req.query.status;
     }
 
+    // Add project filter if provided
+    if (req.query.project) {
+      query.project = req.query.project;
+    }
+
     // Add search filter if provided
     if (req.query.search) {
-      query.$or = [
-        { heading: { $regex: req.query.search, $options: 'i' } },
-        { description: { $regex: req.query.search, $options: 'i' } }
-      ];
+      const searchQuery = {
+        $or: [
+          { heading: { $regex: req.query.search, $options: 'i' } },
+          { description: { $regex: req.query.search, $options: 'i' } }
+        ]
+      };
+      
+      // If we already have a query with $or (user role filter), use $and to combine
+      if (query.$or) {
+        query.$and = [query.$or, searchQuery];
+        delete query.$or;
+      } else {
+        query.$or = searchQuery.$or;
+      }
     }
 
     tasks = await Task.find(query)
@@ -44,6 +64,53 @@ const getAllTasks = async (req, res) => {
   }
 };
 
+// Get distinct users involved in tasks visible to the requester
+const getTaskUsers = async (req, res) => {
+  try {
+    const query = {};
+    if (req.user.role !== 'admin') {
+      query.$or = [
+        { createdBy: req.user._id },
+        { assignedTo: req.user._id }
+      ];
+    }
+
+    const tasks = await Task.find(query).select('createdBy assignedTo');
+    const userIds = new Set();
+    tasks.forEach((t) => {
+      if (t.createdBy) userIds.add(String(t.createdBy));
+      if (t.assignedTo) userIds.add(String(t.assignedTo));
+    });
+    const ids = Array.from(userIds);
+    const users = ids.length ? await User.find({ _id: { $in: ids } }).select('username email') : [];
+    res.json({ success: true, data: users, count: users.length });
+  } catch (error) {
+    console.error('Get task users error:', error);
+    res.status(500).json({ success: false, message: 'Internal server error while fetching task users' });
+  }
+};
+
+// Update task assignee (admin only)
+const updateTaskAssignee = async (req, res) => {
+  try {
+    const { assigneeId } = req.body;
+    const task = await Task.findById(req.params.id);
+    if (!task) {
+      return res.status(404).json({ success: false, message: 'Task not found' });
+    }
+    // Only admin route should call this; validation layer enforces admin
+    task.assignedTo = assigneeId || null;
+    await task.save();
+    const populatedTask = await Task.findById(task._id)
+      .populate('createdBy', 'username email')
+      .populate('assignedTo', 'username email');
+    res.json({ success: true, message: 'Task assignee updated successfully', data: populatedTask });
+  } catch (error) {
+    console.error('Update task assignee error:', error);
+    res.status(500).json({ success: false, message: 'Internal server error while updating task assignee' });
+  }
+};
+
 // Get single task
 const getTaskById = async (req, res) => {
   try {
@@ -59,7 +126,10 @@ const getTaskById = async (req, res) => {
     }
 
     // Check if user has permission to view this task
-    if (req.user.role !== 'admin' && task.createdBy._id.toString() !== req.user._id.toString()) {
+    // Users can view tasks they created OR tasks assigned to them
+    if (req.user.role !== 'admin' && 
+        task.createdBy._id.toString() !== req.user._id.toString() && 
+        task.assignedTo?._id.toString() !== req.user._id.toString()) {
       return res.status(403).json({ 
         success: false, 
         message: 'Access denied' 
@@ -83,7 +153,7 @@ const getTaskById = async (req, res) => {
 // Create new task
 const createTask = async (req, res) => {
   try {
-    const { heading, description, assignedTo } = req.body;
+    const { heading, description, assignedTo, project } = req.body;
 
     // Validate input
     if (!heading || heading.trim() === '') {
@@ -98,6 +168,10 @@ const createTask = async (req, res) => {
       description: description ? description.trim() : '',
       createdBy: req.user._id
     };
+
+    if (project) {
+      taskData.project = project;
+    }
 
     // Only admin can assign tasks to other users
     if (assignedTo && req.user.role === 'admin') {
@@ -143,7 +217,10 @@ const updateTaskStatus = async (req, res) => {
     }
 
     // Check if user has permission to update this task
-    if (req.user.role !== 'admin' && task.createdBy.toString() !== req.user._id.toString()) {
+    // Users can update tasks they created OR tasks assigned to them
+    if (req.user.role !== 'admin' && 
+        task.createdBy.toString() !== req.user._id.toString() && 
+        task.assignedTo?.toString() !== req.user._id.toString()) {
       return res.status(403).json({ 
         success: false, 
         message: 'Access denied' 
@@ -183,7 +260,7 @@ const updateTaskStatus = async (req, res) => {
 // Update task (admin only)
 const updateTask = async (req, res) => {
   try {
-    const { heading, description, assignedTo, status } = req.body;
+    const { heading, description, assignedTo, status, project } = req.body;
     const task = await Task.findById(req.params.id);
 
     if (!task) {
@@ -201,11 +278,20 @@ const updateTask = async (req, res) => {
       });
     }
 
+    // Validate project if provided
+    if (project && !['PROJECT_1', 'PROJECT_2', 'PROJECT_3'].includes(project)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid project. Must be PROJECT_1, PROJECT_2, or PROJECT_3'
+      });
+    }
+
     // Update fields if provided
     if (heading !== undefined) task.heading = heading.trim();
     if (description !== undefined) task.description = description.trim();
     if (assignedTo !== undefined) task.assignedTo = assignedTo;
     if (status !== undefined) task.status = status;
+    if (project !== undefined) task.project = project;
 
     await task.save();
 
@@ -263,7 +349,11 @@ const getTaskStats = async (req, res) => {
     
     // Filter by user role
     if (req.user.role !== 'admin') {
-      query.createdBy = req.user._id;
+      // Users should see tasks they created OR tasks assigned to them
+      query.$or = [
+        { createdBy: req.user._id },
+        { assignedTo: req.user._id }
+      ];
     }
 
     const totalTasks = await Task.countDocuments(query);
@@ -300,5 +390,7 @@ module.exports = {
   updateTaskStatus,
   updateTask,
   deleteTask,
-  getTaskStats
+  getTaskStats,
+  getTaskUsers,
+  updateTaskAssignee
 };

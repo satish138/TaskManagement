@@ -11,6 +11,11 @@ const taskSchema = new mongoose.Schema({
     trim: true,
     default: ''
   },
+  project: {
+    type: String,
+    enum: ['PROJECT_1', 'PROJECT_2', 'PROJECT_3'],
+    default: 'PROJECT_1'
+  },
   status: {
     type: String,
     enum: ['TO_DO', 'IN_PROGRESS', 'DONE'],
